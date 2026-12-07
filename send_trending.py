@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
+DEFAULT_CHAT_ID = os.environ.get("FEISHU_CHAT_ID", "")
 DEFAULT_USER_ID = os.environ.get("FEISHU_USER_ID", "")
 LARK_CLI_BIN = os.environ.get("LARK_CLI_BIN", "/opt/homebrew/bin/lark-cli")
 USER_AGENT = (
@@ -430,15 +431,24 @@ def build_hf_card(papers: list[dict[str, str]]) -> dict:
     }
 
 
-def send_card(card: dict, user_id: str) -> None:
+def resolve_target() -> tuple[str, str]:
+    """Return (cli_flag, target_id) for lark-cli, preferring group chat over personal DM."""
+    if DEFAULT_CHAT_ID:
+        return ("--chat-id", DEFAULT_CHAT_ID)
+    if DEFAULT_USER_ID:
+        return ("--user-id", DEFAULT_USER_ID)
+    raise RuntimeError("Missing target: set FEISHU_CHAT_ID or FEISHU_USER_ID")
+
+
+def send_card(card: dict, target_flag: str, target_id: str) -> None:
     cmd = [
         LARK_CLI_BIN,
         "im",
         "+messages-send",
         "--as",
         "bot",
-        "--user-id",
-        user_id,
+        target_flag,
+        target_id,
         "--msg-type",
         "interactive",
         "--content",
@@ -451,6 +461,7 @@ def send_card(card: dict, user_id: str) -> None:
 
 
 def main() -> int:
+    target_flag, target_id = resolve_target()
     try:
         all_trending = parse_trending(fetch_html("https://github.com/trending?since=weekly"))
         kotlin_trending = parse_trending(fetch_html("https://github.com/trending/kotlin?since=weekly"))
@@ -486,20 +497,20 @@ def main() -> int:
             break
 
     if weekly_categories:
-        send_card(build_weekly_card(weekly_title, weekly_categories), DEFAULT_USER_ID)
+        send_card(build_weekly_card(weekly_title, weekly_categories), target_flag, target_id)
 
     try:
         kw_title, kw_articles = fetch_kotlin_weekly()
         if kw_articles:
-            send_card(build_kotlin_weekly_card(kw_title, kw_articles), DEFAULT_USER_ID)
+            send_card(build_kotlin_weekly_card(kw_title, kw_articles), target_flag, target_id)
     except Exception as exc:
         print(f"Warning: failed to fetch Kotlin Weekly: {exc}", file=sys.stderr)
 
-    send_card(build_github_card(android_items, ai_items), DEFAULT_USER_ID)
+    send_card(build_github_card(android_items, ai_items), target_flag, target_id)
 
     hf_papers = fetch_hf_daily_papers(limit=5)
     if hf_papers:
-        send_card(build_hf_card(hf_papers), DEFAULT_USER_ID)
+        send_card(build_hf_card(hf_papers), target_flag, target_id)
     return 0
 
 
