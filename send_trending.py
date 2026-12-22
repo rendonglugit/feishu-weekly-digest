@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import datetime
 import html
 import json
@@ -16,7 +17,10 @@ from dataclasses import dataclass
 
 DEFAULT_CHAT_ID = os.environ.get("FEISHU_CHAT_ID", "")
 DEFAULT_USER_ID = os.environ.get("FEISHU_USER_ID", "")
+FEISHU_APP_ID = os.environ.get("FEISHU_APP_ID", "").strip()
+FEISHU_APP_SECRET = os.environ.get("FEISHU_APP_SECRET", "").strip()
 LARK_CLI_BIN = os.environ.get("LARK_CLI_BIN", "/opt/homebrew/bin/lark-cli")
+_TENANT_ACCESS_TOKEN = ""
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -440,7 +444,83 @@ def resolve_target() -> tuple[str, str]:
     raise RuntimeError("Missing target: set FEISHU_CHAT_ID or FEISHU_USER_ID")
 
 
-def send_card(card: dict, target_flag: str, target_id: str) -> None:
+def _feishu_post_json(url: str, payload: dict, headers: dict[str, str] | None = None) -> dict:
+    """Send a JSON POST request to Feishu Open Platform and return the parsed response."""
+    req_headers = {"Content-Type": "application/json; charset=utf-8"}
+    if headers:
+        req_headers.update(headers)
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            body = resp.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Feishu API HTTP {exc.code}: {err_body}") from exc
+    result = json.loads(body)
+    if result.get("code", 0) != 0:
+        raise RuntimeError(f"Feishu API error ({result.get('code')}): {result.get('msg') or body}")
+    return result
+
+
+def get_tenant_access_token() -> str:
+    """Fetch and cache the Feishu app tenant_access_token for the current run."""
+    global _TENANT_ACCESS_TOKEN
+    if _TENANT_ACCESS_TOKEN:
+        return _TENANT_ACCESS_TOKEN
+    resp = _feishu_post_json(
+        "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+        {"app_id": FEISHU_APP_ID, "app_secret": FEISHU_APP_SECRET},
+    )
+    token = resp.get("tenant_access_token", "")
+    if not token:
+        raise RuntimeError(f"Feishu API did not return tenant_access_token: {resp}")
+    _TENANT_ACCESS_TOKEN = token
+    return token
+
+
+def send_card_via_api(card: dict, target_flag: str, target_id: str) -> None:
+    """Send an interactive card via Feishu Open Platform HTTP API."""
+    receive_id_type = "chat_id" if target_flag == "--chat-id" else "open_id"
+    token = get_tenant_access_token()
+    resp = _feishu_post_json(
+        f"https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type={receive_id_type}",
+        {
+            "receive_id": target_id,
+            "msg_type": "interactive",
+            "content": json.dumps(card, ensure_ascii=False),
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    print(json.dumps(resp, ensure_ascii=False))
+
+
+def send_card(
+    card: dict,
+    target_flag: str,
+    target_id: str,
+    *,
+    mode: str = "auto",
+    dry_run: bool = False,
+) -> None:
+    if dry_run:
+        title = card.get("header", {}).get("title", {}).get("content", "untitled")
+        print(f"[dry-run] mode={mode} target={target_flag}:{target_id} title={title}")
+        return
+
+    if mode == "auto":
+        if bool(FEISHU_APP_ID) != bool(FEISHU_APP_SECRET):
+            raise RuntimeError("Both FEISHU_APP_ID and FEISHU_APP_SECRET must be set for HTTP API mode")
+        resolved_mode = "api" if (FEISHU_APP_ID and FEISHU_APP_SECRET) else "cli"
+    else:
+        resolved_mode = mode
+
+    if resolved_mode == "api":
+        if not (FEISHU_APP_ID and FEISHU_APP_SECRET):
+            raise RuntimeError("Mode 'api' requires both FEISHU_APP_ID and FEISHU_APP_SECRET")
+        send_card_via_api(card, target_flag, target_id)
+        return
+
     cmd = [
         LARK_CLI_BIN,
         "im",
@@ -460,7 +540,26 @@ def send_card(card: dict, target_flag: str, target_id: str) -> None:
     print(result.stdout.strip())
 
 
-def main() -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Fetch weekly tech digests and send Feishu interactive cards.",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("auto", "api", "cli"),
+        default="auto",
+        help="Sending mode: 'auto' uses OpenAPI when FEISHU_APP_ID/SECRET are set, otherwise lark-cli (default: auto).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Fetch and build cards without actually sending them to Feishu.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     target_flag, target_id = resolve_target()
     try:
         all_trending = parse_trending(fetch_html("https://github.com/trending?since=weekly"))
@@ -497,20 +596,44 @@ def main() -> int:
             break
 
     if weekly_categories:
-        send_card(build_weekly_card(weekly_title, weekly_categories), target_flag, target_id)
+        send_card(
+            build_weekly_card(weekly_title, weekly_categories),
+            target_flag,
+            target_id,
+            mode=args.mode,
+            dry_run=args.dry_run,
+        )
 
     try:
         kw_title, kw_articles = fetch_kotlin_weekly()
         if kw_articles:
-            send_card(build_kotlin_weekly_card(kw_title, kw_articles), target_flag, target_id)
+            send_card(
+                build_kotlin_weekly_card(kw_title, kw_articles),
+                target_flag,
+                target_id,
+                mode=args.mode,
+                dry_run=args.dry_run,
+            )
     except Exception as exc:
         print(f"Warning: failed to fetch Kotlin Weekly: {exc}", file=sys.stderr)
 
-    send_card(build_github_card(android_items, ai_items), target_flag, target_id)
+    send_card(
+        build_github_card(android_items, ai_items),
+        target_flag,
+        target_id,
+        mode=args.mode,
+        dry_run=args.dry_run,
+    )
 
     hf_papers = fetch_hf_daily_papers(limit=5)
     if hf_papers:
-        send_card(build_hf_card(hf_papers), target_flag, target_id)
+        send_card(
+            build_hf_card(hf_papers),
+            target_flag,
+            target_id,
+            mode=args.mode,
+            dry_run=args.dry_run,
+        )
     return 0
 
 
