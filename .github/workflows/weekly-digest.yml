@@ -2,8 +2,8 @@ name: Feishu Weekly Digest
 
 on:
   schedule:
-    # UTC 02:00 every Monday = Beijing Time (UTC+8) 10:00
-    - cron: "0 2 * * 1"
+    # UTC 01:47 every Monday = Beijing Time (UTC+8) 09:47 (off-peak to avoid top-of-the-hour drops)
+    - cron: "47 1 * * 1"
   workflow_dispatch:
 
 jobs:

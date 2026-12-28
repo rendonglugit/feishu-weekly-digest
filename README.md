@@ -11,7 +11,7 @@
 
 ## 方式一：GitHub Actions 云端定时推送（推荐）
 
-不依赖本地电脑开机或登录态，由 [weekly-digest.yml](.github/workflows/weekly-digest.yml) 在每周一北京时间 `10:00`（UTC `02:00`）自动运行，也支持在 Actions 页面手动触发。
+不依赖本地电脑开机或登录态，由 [weekly-digest.yml](.github/workflows/weekly-digest.yml) 在每周一北京时间 `09:47`（UTC `01:47`，避开整点高峰）自动运行，也支持在 Actions 页面手动触发。
 
 ### 1. 配置仓库 Secrets / Variables
 
